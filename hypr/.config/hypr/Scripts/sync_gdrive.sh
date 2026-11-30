@@ -11,45 +11,47 @@ PICS_REMOTE="gdrive:MyArch/Pictures"
 DUETIME_LOCAL="/home/DROS/.config/duetime"
 DUETIME_REMOTE="gdrive:MyArch/duetime"
 
+DEBOUNCE_SEC=5
+PENDING_DIR="/tmp/rclone_watcher_pending"
+mkdir -p "$PENDING_DIR"
+
 echo "==> Starting initial full copies..."
-rclone copy "$DOCS_LOCAL" "$DOCS_REMOTE" --filter-from "$FILTER_FILE" -vv
-rclone copy "$PICS_LOCAL" "$PICS_REMOTE" --filter-from "$FILTER_FILE" -vv
-rclone copy "$DUETIME_LOCAL" "$DUETIME_REMOTE" --filter-from "$FILTER_FILE" -vv
+rclone copy "$DOCS_LOCAL" "$DOCS_REMOTE" --filter-from "$FILTER_FILE" -v
+rclone copy "$PICS_LOCAL" "$PICS_REMOTE" --filter-from "$FILTER_FILE" -v
+rclone copy "$DUETIME_LOCAL" "$DUETIME_REMOTE" --filter-from "$FILTER_FILE" -v
 
-echo "==> Starting unified real-time watcher..."
+flush_pending() {
+    while true; do
+        sleep "$DEBOUNCE_SEC"
+        now=$(date +%s)
 
-# Function to check if REL_PATH matches any exclude rule in the ignore file
-should_ignore() {
-    local path="$1"
-    local filter_file="$2"
-    
-    while IFS= read -r line; do
-        # Trim whitespace
-        line="$(echo "$line" | xargs)"
-        # Skip empty lines or comments
-        [[ -z "$line" || "$line" =~ ^# ]] && continue
-        
-        # Only process exclude rules starting with '-'
-        if [[ "$line" == -* ]]; then
-            local pattern="${line#-}"
-            pattern="$(echo "$pattern" | xargs)" # trim whitespace
-            
-            # Strip leading '**/ ' or '**/' for flexible path matching
-            local clean_pattern="${pattern#**/}"
-            
-            # Check exact match, glob match (*.tmp), or path match
-            if [[ "$path" == $pattern ]] || [[ "$path" == $clean_pattern ]] || [[ "$path" == */$clean_pattern ]]; then
-                return 0 # Ignored
+        for marker in "$PENDING_DIR"/*; do
+            [ -e "$marker" ] || continue
+            mtime=$(stat -c %Y "$marker" 2>/dev/null || continue)
+            if (( now - mtime >= DEBOUNCE_SEC )); then
+                IFS=$'\t' read -r action local_root remote_root rel_path < "$marker"
+                rm -f "$marker"
+
+                if [[ "$action" == "delete" ]]; then
+                    echo "==> Debounced removal: $rel_path"
+                    rclone deletefile "$remote_root/$rel_path" --filter-from "$FILTER_FILE" -v
+                else
+                    echo "==> Debounced sync: $rel_path"
+                    rclone copyto "$local_root/$rel_path" "$remote_root/$rel_path" --filter-from "$FILTER_FILE" -v
+                fi
             fi
-        fi
-    done < "$filter_file"
-    return 1 # Not ignored
+        done
+    done
 }
 
-# Watch directories in a single inotifywait instance
-inotifywait -m -r -e close_write,moved_to,moved_from,delete --format '%e %w%f' "$DOCS_LOCAL" "$PICS_LOCAL" "$DUETIME_LOCAL" | while read EVENT FILE_PATH; do
-    
-    # Dynamically determine the root directory
+flush_pending &
+FLUSHER_PID=$!
+trap 'kill "$FLUSHER_PID" 2>/dev/null || true; rm -rf "$PENDING_DIR"' EXIT
+
+echo "==> Starting unified real-time watcher..."
+inotifywait -m -r -e close_write,moved_to,moved_from,delete --format '%e %w%f' \
+    "$DOCS_LOCAL" "$PICS_LOCAL" "$DUETIME_LOCAL" | while read -r EVENT FILE_PATH; do
+
     if [[ "$FILE_PATH" == "$DOCS_LOCAL"* ]]; then
         LOCAL_DIR="$DOCS_LOCAL"
         REMOTE_DIR="$DOCS_REMOTE"
@@ -63,25 +65,13 @@ inotifywait -m -r -e close_write,moved_to,moved_from,delete --format '%e %w%f' "
         continue
     fi
 
-    REL_PATH="${FILE_PATH#$LOCAL_DIR/}"
-    
-    # Skip if file matches ignore rules
-    if should_ignore "$REL_PATH" "$FILTER_FILE"; then
-        continue
-    fi
+    REL_PATH="${FILE_PATH#"$LOCAL_DIR"/}"
+    key=$(printf '%s' "$REMOTE_DIR/$REL_PATH" | sha1sum | awk '{print $1}')
 
     if [[ "$EVENT" =~ "DELETE" ]] || [[ "$EVENT" =~ "MOVED_FROM" ]]; then
-        echo "==> Removal detected: $REL_PATH. Removing from remote..."
-        rclone deletefile "$REMOTE_DIR/$REL_PATH" -vv
+        printf 'delete\t%s\t%s\t%s\n' "$LOCAL_DIR" "$REMOTE_DIR" "$REL_PATH" > "$PENDING_DIR/$key"
     else
-        echo "==> Change detected: $REL_PATH. Syncing file..."
-        REL_DIR=$(dirname "$REL_PATH")
-        FILENAME=$(basename "$FILE_PATH")
-        
-        if [ "$REL_DIR" = "." ]; then
-            rclone copyto "$FILE_PATH" "$REMOTE_DIR/$FILENAME" -vv
-        else
-            rclone copyto "$FILE_PATH" "$REMOTE_DIR/$REL_DIR/$FILENAME" -vv
-        fi
+        [ -f "$FILE_PATH" ] || continue
+        printf 'sync\t%s\t%s\t%s\n' "$LOCAL_DIR" "$REMOTE_DIR" "$REL_PATH" > "$PENDING_DIR/$key"
     fi
 done

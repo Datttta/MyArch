@@ -187,9 +187,10 @@ case "$option" in
             "hyprland/") choosen="$HOME/.config/hypr/hyprland" ;;
             ".config/hypr/Scripts/") choosen="$HOME/.config/hypr/Scripts" ;;
             
-            ".desktop files") option=$(printf "/usr/share/applications/\n~/.local/share/applications\n/var/lib/flatpak/exports/share/applications" | wofi --dmenu --normal-window -s "$WOFI_STYLE") 
+            ".desktop files") option=$(printf "~/.local/share/applications\n~/.local/share/flatpak/exports/share/applications\n/usr/share/applications/\n/var/lib/flatpak/exports/share/applications" | wofi --dmenu --normal-window -s "$WOFI_STYLE") 
             case "$option" in            
                 "~/.local/share/applications") choosen="$HOME/.local/share/applications" ;;
+                "~/.local/share/flatpak/exports/share/applications") choosen="$HOME/.local/share/flatpak/exports/share/applications" ;;
                 "/usr/share/applications/") choosen="/usr/share/applications" ;;
                 "/var/lib/flatpak/exports/share/applications") choosen="/var/lib/flatpak/exports/share/applications" ;;
             esac ;;
