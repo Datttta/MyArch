@@ -1,6 +1,7 @@
 #!/bin/bash
 yay_update_count=/tmp/yay_update_count
 flatpak_update_count=/tmp/flatpak_update_count
+log_path=/tmp/mylogs
 
 touch $flatpak_update_count $yay_update_count
 
@@ -32,12 +33,12 @@ echo "get $1" >&2
 case "$1" in
     "yay")
         # run yay
-        hyprctl dispatch "hl.dsp.exec_cmd(\"kitty -e bash -lc 'yay; kill -SIGRTMIN+2 $(pidof waybar)'\")"
+        hyprctl dispatch "hl.dsp.exec_cmd(\"kitty -e bash -lc 'yay 2>&1 | tee $log_path/yay_update_log; kill -SIGRTMIN+2 $(pidof waybar)'\")" 
         ;;
 
     "flatpak")
         # run flatpak update
-        hyprctl dispatch "hl.dsp.exec_cmd(\"kitty -e bash -lc 'flatpak update; kill -SIGRTMIN+2 $(pidof waybar)'\")"
+        hyprctl dispatch "hl.dsp.exec_cmd(\"kitty -e bash -lc 'flatpak update 2>&1 | tee $log_path/flatpak_update_log; kill -SIGRTMIN+2 $(pidof waybar)'\")"
         ;;
    
     "network")
